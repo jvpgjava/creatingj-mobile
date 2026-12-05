@@ -235,6 +235,11 @@ fun CreatingJApp(
                             onStartStream = { id -> tasksController.startStreamingAsync(scope, id) },
                             onStopStream = { tasksController.stopStreaming() },
                             onCancelTask = { scope.launch { tasksController.cancelSelectedTask() } },
+                            onDecideApproval = { taskId, approvalId, fingerprint, action ->
+                                scope.launch {
+                                    tasksController.decideApproval(taskId, approvalId, fingerprint, action)
+                                }
+                            },
                         )
                     }
 

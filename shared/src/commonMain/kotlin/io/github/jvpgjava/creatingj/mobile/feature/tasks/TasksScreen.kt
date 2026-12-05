@@ -21,10 +21,14 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.GppBad
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -69,6 +73,7 @@ fun TasksScreen(
     onStartStream: (String) -> Unit,
     onStopStream: () -> Unit,
     onCancelTask: () -> Unit,
+    onDecideApproval: (taskId: String, approvalId: String, fingerprint: String, action: String) -> Unit,
 ) {
     if (!authenticated) {
         Column(
@@ -312,6 +317,38 @@ fun TasksScreen(
                 )
             }
 
+            if (state.approvals.isNotEmpty()) {
+                item {
+                    Text(
+                        text = "Aprovações de ferramentas (${state.approvals.size})",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                items(state.approvals, key = { it.approval.id }) { presentation ->
+                    ToolApprovalCard(
+                        presentation = presentation,
+                        busy = state.decidingApprovalId == presentation.approval.id,
+                        onApprove = {
+                            onDecideApproval(
+                                task.id,
+                                presentation.approval.id,
+                                presentation.scopeFingerprint,
+                                "APPROVE",
+                            )
+                        },
+                        onReject = {
+                            onDecideApproval(
+                                task.id,
+                                presentation.approval.id,
+                                presentation.scopeFingerprint,
+                                "REJECT",
+                            )
+                        },
+                    )
+                }
+            }
+
             if (state.artifactDiffs.isNotEmpty()) {
                 item {
                     Text(
@@ -550,6 +587,154 @@ private fun TaskDetailHeaderCard(
                         Icon(Icons.Rounded.Cancel, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
                         Text("Cancelar")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ToolApprovalCard(
+    presentation: ApprovalPresentation,
+    busy: Boolean,
+    onApprove: () -> Unit,
+    onReject: () -> Unit,
+) {
+    val approval = presentation.approval
+    val riskColor = when (presentation.riskLevel) {
+        ApprovalRiskLevel.HIGH -> MaterialTheme.colorScheme.error
+        ApprovalRiskLevel.MEDIUM -> MaterialTheme.colorScheme.primary
+        ApprovalRiskLevel.LOW -> MaterialTheme.colorScheme.secondary
+    }
+    val riskIcon = when (presentation.riskLevel) {
+        ApprovalRiskLevel.HIGH -> Icons.Rounded.GppBad
+        ApprovalRiskLevel.MEDIUM -> Icons.Rounded.Security
+        ApprovalRiskLevel.LOW -> Icons.Rounded.VerifiedUser
+    }
+    val canDecide = presentation.pending && !presentation.expired && !busy
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(
+            1.dp,
+            if (presentation.pending && !presentation.expired) riskColor else MaterialTheme.colorScheme.outline,
+        ),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(riskIcon, contentDescription = null, tint = riskColor, modifier = Modifier.size(18.dp))
+                    Text(
+                        text = "${presentation.riskLevel.label} · ${approval.toolName}",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = riskColor,
+                    )
+                }
+                Text(
+                    text = if (presentation.expired && presentation.pending) "EXPIRADA" else approval.status,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            Text(
+                text = presentation.riskReason,
+                style = MaterialTheme.typography.bodySmall,
+            )
+
+            if (!approval.targetPath.isNullOrBlank()) {
+                Text(
+                    text = "Arquivo alvo: ${approval.targetPath}",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontFamily = FontFamily.Monospace,
+                )
+            }
+
+            if (!presentation.redactedCommand.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        Icon(Icons.Rounded.Terminal, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Text(
+                            text = presentation.redactedCommand,
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        )
+                    }
+                }
+            }
+
+            if (presentation.boundedDiffLines.isNotEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = presentation.boundedDiffLines.joinToString("\n"),
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        modifier = Modifier.padding(8.dp),
+                    )
+                }
+            }
+
+            Text(
+                text = "Escopo único: tarefa ${approval.taskId} · dispositivo ${presentation.deviceId} · expira em ${approval.expiresAt}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                text = "Hash do escopo (SHA-256): ${presentation.scopeFingerprint.take(16)}… · Não autoriza terminal inteiro nem acesso permanente.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            if (presentation.pending && presentation.expired) {
+                Text(
+                    text = "Esta solicitação expirou e não pode mais ser aprovada.",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            } else if (presentation.pending) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Button(
+                        onClick = onApprove,
+                        enabled = canDecide,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(if (busy) "Enviando..." else "Aprovar ação")
+                    }
+                    OutlinedButton(
+                        onClick = onReject,
+                        enabled = canDecide,
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("Recusar")
                     }
                 }
             }

@@ -1,13 +1,17 @@
 package io.github.jvpgjava.creatingj.mobile.feature.tasks
 
 import io.github.jvpgjava.creatingj.mobile.SecureStorage
+import io.github.jvpgjava.creatingj.mobile.currentEpochMillis
 import io.github.jvpgjava.creatingj.mobile.data.CreateRemoteTaskRequest
 import io.github.jvpgjava.creatingj.mobile.data.CreateRemoteTaskResponse
+import io.github.jvpgjava.creatingj.mobile.data.CreatingJApiException
 import io.github.jvpgjava.creatingj.mobile.data.RemoteTaskDetailResponse
 import io.github.jvpgjava.creatingj.mobile.data.RemoteTaskSummaryResponse
 import io.github.jvpgjava.creatingj.mobile.data.SecretRedactor
 import io.github.jvpgjava.creatingj.mobile.data.TaskEventResponse
+import io.github.jvpgjava.creatingj.mobile.data.ToolApprovalDecisionResponse
 import io.github.jvpgjava.creatingj.mobile.data.ToolApprovalResponse
+import io.github.jvpgjava.creatingj.mobile.domain.MobileSecurityException
 import io.github.jvpgjava.creatingj.mobile.domain.RemoteTaskStatus
 import io.github.jvpgjava.creatingj.mobile.feature.auth.MobileAuthManager
 import io.github.jvpgjava.creatingj.mobile.randomBase64Url
@@ -35,6 +39,8 @@ data class RemoteTasksUiState(
     val selectedDetail: RemoteTaskDetailResponse? = null,
     val timelineEvents: List<TaskEventResponse> = emptyList(),
     val artifactDiffs: List<BoundedDiffSummary> = emptyList(),
+    val approvals: List<ApprovalPresentation> = emptyList(),
+    val decidingApprovalId: String? = null,
     val loading: Boolean = false,
     val creating: Boolean = false,
     val streaming: Boolean = false,
@@ -110,10 +116,12 @@ object TaskTimelineReducer {
 class RemoteTasksController(
     private val authManager: MobileAuthManager,
     private val storage: SecureStorage,
+    private val nowProvider: () -> Long = { currentEpochMillis() },
 ) {
     private val _state = MutableStateFlow(RemoteTasksUiState())
     val state: StateFlow<RemoteTasksUiState> = _state.asStateFlow()
 
+    private val locallyDecidedApprovals = mutableSetOf<String>()
     private var activeStreamJob: Job? = null
 
     suspend fun loadTasks(limit: Int = 30) {
@@ -255,12 +263,17 @@ class RemoteTasksController(
                 } else {
                     listOf(safeDetail.task) + st.tasks
                 }
+                val nowMs = nowProvider()
+                val presentedApprovals = safeDetail.approvals.map { approval ->
+                    ApprovalPolicyGuard.present(approval, safeDetail.task.deviceId, nowMs)
+                }
                 st.copy(
                     tasks = updatedList,
                     selectedTaskId = safeDetail.task.id,
                     selectedDetail = safeDetail,
                     timelineEvents = mergedEvents,
                     artifactDiffs = TaskTimelineReducer.extractArtifactDiffs(safeDetail.approvals),
+                    approvals = presentedApprovals,
                     loading = false,
                     errorText = null,
                 )
@@ -372,8 +385,97 @@ class RemoteTasksController(
         }
     }
 
+    suspend fun decideApproval(
+        taskId: String,
+        approvalId: String,
+        reviewedFingerprint: String,
+        action: String,
+    ): Result<ToolApprovalDecisionResponse> {
+        val detail = _state.value.selectedDetail?.takeIf { it.task.id == taskId }
+        if (detail == null) {
+            val err = MobileSecurityException("TASK_NOT_LOADED", "Carregue a tarefa antes de decidir aprovações.")
+            _state.update { it.copy(errorText = err.message) }
+            return Result.failure(err)
+        }
+
+        val currentApproval = detail.approvals.firstOrNull { it.id == approvalId }
+        if (currentApproval == null) {
+            val err = MobileSecurityException("APPROVAL_NOT_FOUND", "Aprovação não encontrada nesta tarefa.")
+            _state.update { it.copy(errorText = err.message) }
+            return Result.failure(err)
+        }
+
+        val validated = ApprovalPolicyGuard.validateDecision(
+            current = currentApproval,
+            deviceId = detail.task.deviceId,
+            reviewedFingerprint = reviewedFingerprint,
+            action = action,
+            alreadyDecidedIds = locallyDecidedApprovals,
+            nowEpochMillis = nowProvider(),
+        )
+        if (validated.isFailure) {
+            val msg = validated.exceptionOrNull()?.message ?: "Aprovação bloqueada por política de segurança."
+            _state.update { it.copy(errorText = msg) }
+            return Result.failure(validated.exceptionOrNull()!!)
+        }
+
+        val normalizedAction = validated.getOrThrow()
+        locallyDecidedApprovals.add(approvalId)
+        _state.update { it.copy(decidingApprovalId = approvalId, errorText = null) }
+
+        return try {
+            val decision = authManager.withValidToken { token ->
+                authManager.currentApiClient().decideApproval(token, taskId, approvalId, normalizedAction)
+            }
+            val nowMs = nowProvider()
+            _state.update { st ->
+                val updatedTasks = st.tasks.map { if (it.id == decision.task.id) decision.task else it }
+                val updatedApprovalsRaw = detail.approvals.map {
+                    if (it.id == decision.approval.id) decision.approval else it
+                }
+                val updatedDetail = detail.copy(
+                    task = decision.task,
+                    approvals = updatedApprovalsRaw,
+                )
+                val presented = updatedApprovalsRaw.map {
+                    ApprovalPolicyGuard.present(it, decision.task.deviceId, nowMs)
+                }
+                st.copy(
+                    tasks = updatedTasks,
+                    selectedDetail = updatedDetail,
+                    artifactDiffs = TaskTimelineReducer.extractArtifactDiffs(updatedApprovalsRaw),
+                    approvals = presented,
+                    decidingApprovalId = null,
+                    statusText = if (normalizedAction == "APPROVE") {
+                        "Ação específica aprovada para esta tarefa."
+                    } else {
+                        "Operação recusada; o runner não executará esta ação."
+                    },
+                    errorText = null,
+                )
+            }
+            Result.success(decision)
+        } catch (ex: Exception) {
+            val isTerminalConflict = ex is CreatingJApiException && (ex.status == 409 || ex.status == 410)
+            if (!isTerminalConflict) {
+                locallyDecidedApprovals.remove(approvalId)
+            }
+            val safeMsg = when {
+                ex is CreatingJApiException && ex.status == 409 ->
+                    "Esta aprovação já foi processada anteriormente (conflito 409)."
+                ex is CreatingJApiException && ex.status == 410 ->
+                    "Esta solicitação de aprovação expirou no servidor (410)."
+                else ->
+                    SecretRedactor.redact(ex.message ?: "Falha ao enviar decisão de aprovação.")
+            }
+            _state.update { it.copy(decidingApprovalId = null, errorText = safeMsg) }
+            Result.failure(ex)
+        }
+    }
+
     fun resetOnLogout() {
         stopStreaming()
+        locallyDecidedApprovals.clear()
         storage.remove(KEY_LAST_TASK_ID)
         storage.remove(KEY_LAST_EVENT_KEY)
         _state.value = RemoteTasksUiState()
