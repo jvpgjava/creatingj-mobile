@@ -53,6 +53,10 @@ import io.github.jvpgjava.creatingj.mobile.feature.auth.AccountScreen
 import io.github.jvpgjava.creatingj.mobile.feature.auth.MobileAuthManager
 import io.github.jvpgjava.creatingj.mobile.feature.chat.ChatScreen
 import io.github.jvpgjava.creatingj.mobile.feature.chat.MobileChatController
+import io.github.jvpgjava.creatingj.mobile.feature.devices.DevicesController
+import io.github.jvpgjava.creatingj.mobile.feature.devices.DevicesScreen
+import io.github.jvpgjava.creatingj.mobile.feature.projects.ProjectsController
+import io.github.jvpgjava.creatingj.mobile.feature.projects.ProjectsScreen
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.painterResource
 
@@ -69,8 +73,12 @@ fun CreatingJApp(
     var activeTab by remember { mutableStateOf(AppTab.ACCOUNT) }
     val authManager = remember(secureStorage) { MobileAuthManager(secureStorage) }
     val chatController = remember(authManager) { MobileChatController(authManager) }
+    val projectsController = remember(authManager) { ProjectsController(authManager) }
+    val devicesController = remember(authManager) { DevicesController(authManager) }
     val authState by authManager.state.collectAsState()
     val chatState by chatController.state.collectAsState()
+    val projectsState by projectsController.state.collectAsState()
+    val devicesState by devicesController.state.collectAsState()
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(authManager) {
@@ -78,6 +86,8 @@ fun CreatingJApp(
         if (restored != null) {
             activeTab = AppTab.CHAT
             chatController.loadConversations()
+            projectsController.loadProjects()
+            devicesController.loadDevices()
         }
     }
 
@@ -87,6 +97,8 @@ fun CreatingJApp(
             if (result.isSuccess) {
                 activeTab = AppTab.CHAT
                 chatController.loadConversations()
+                projectsController.loadProjects()
+                devicesController.loadDevices()
             } else {
                 activeTab = AppTab.ACCOUNT
             }
@@ -169,6 +181,27 @@ fun CreatingJApp(
                         onCancelStream = { scope.launch { chatController.cancelStream() } },
                     )
 
+                    AppTab.PROJECTS -> ProjectsScreen(
+                        authenticated = authState.authenticated,
+                        state = projectsState,
+                        onGoToAccount = { activeTab = AppTab.ACCOUNT },
+                        onRefresh = { scope.launch { projectsController.loadProjects() } },
+                        onSelectProject = { id -> projectsController.selectProject(id) },
+                    )
+
+                    AppTab.DEVICES -> DevicesScreen(
+                        authenticated = authState.authenticated,
+                        state = devicesState,
+                        onGoToAccount = { activeTab = AppTab.ACCOUNT },
+                        onRefresh = { scope.launch { devicesController.loadDevices() } },
+                        onCreatePairing = { name, platform ->
+                            scope.launch { devicesController.createPairingChallenge(name, platform) }
+                        },
+                        onDismissPairing = { devicesController.dismissPairingCode() },
+                        onSelectDevice = { id -> devicesController.selectTargetDevice(id) },
+                        onRevokeDevice = { id -> scope.launch { devicesController.revokeDevice(id) } },
+                    )
+
                     AppTab.ACCOUNT -> AccountScreen(
                         state = authState,
                         onSaveServerConfig = { api, web -> authManager.updateServerConfig(api, web) },
@@ -177,12 +210,16 @@ fun CreatingJApp(
                             scope.launch {
                                 if (authManager.restoreSession() != null) {
                                     chatController.loadConversations()
+                                    projectsController.loadProjects()
+                                    devicesController.loadDevices()
                                 }
                             }
                         },
                         onLogout = {
                             scope.launch {
                                 chatController.resetOnLogout()
+                                projectsController.resetOnLogout()
+                                devicesController.resetOnLogout()
                                 authManager.logout()
                             }
                         },
