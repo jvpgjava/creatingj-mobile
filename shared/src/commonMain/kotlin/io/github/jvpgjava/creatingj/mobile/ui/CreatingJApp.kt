@@ -51,6 +51,8 @@ import io.github.jvpgjava.creatingj.mobile.SecureStorage
 import io.github.jvpgjava.creatingj.mobile.domain.AppTab
 import io.github.jvpgjava.creatingj.mobile.feature.auth.AccountScreen
 import io.github.jvpgjava.creatingj.mobile.feature.auth.MobileAuthManager
+import io.github.jvpgjava.creatingj.mobile.feature.chat.ChatScreen
+import io.github.jvpgjava.creatingj.mobile.feature.chat.MobileChatController
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.painterResource
 
@@ -66,13 +68,16 @@ fun CreatingJApp(
     var darkTheme by remember { mutableStateOf(true) }
     var activeTab by remember { mutableStateOf(AppTab.ACCOUNT) }
     val authManager = remember(secureStorage) { MobileAuthManager(secureStorage) }
+    val chatController = remember(authManager) { MobileChatController(authManager) }
     val authState by authManager.state.collectAsState()
+    val chatState by chatController.state.collectAsState()
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(authManager) {
         val restored = authManager.restoreSession()
         if (restored != null) {
             activeTab = AppTab.CHAT
+            chatController.loadConversations()
         }
     }
 
@@ -81,6 +86,7 @@ fun CreatingJApp(
             val result = authManager.handleDeepLinkCallback(pendingDeepLinkUri)
             if (result.isSuccess) {
                 activeTab = AppTab.CHAT
+                chatController.loadConversations()
             } else {
                 activeTab = AppTab.ACCOUNT
             }
@@ -152,12 +158,34 @@ fun CreatingJApp(
                 color = MaterialTheme.colorScheme.background,
             ) {
                 when (activeTab) {
+                    AppTab.CHAT -> ChatScreen(
+                        authenticated = authState.authenticated,
+                        state = chatState,
+                        onGoToAccount = { activeTab = AppTab.ACCOUNT },
+                        onRefreshConversations = { scope.launch { chatController.loadConversations() } },
+                        onNewConversation = { chatController.startNewConversation() },
+                        onSelectConversation = { id -> scope.launch { chatController.selectConversation(id) } },
+                        onSendMessage = { text -> chatController.sendMessageAsync(scope, text) },
+                        onCancelStream = { scope.launch { chatController.cancelStream() } },
+                    )
+
                     AppTab.ACCOUNT -> AccountScreen(
                         state = authState,
                         onSaveServerConfig = { api, web -> authManager.updateServerConfig(api, web) },
                         onStartPkceLogin = { authManager.beginPkceLogin(onOpenExternalUrl) },
-                        onRestoreSession = { scope.launch { authManager.restoreSession() } },
-                        onLogout = { scope.launch { authManager.logout() } },
+                        onRestoreSession = {
+                            scope.launch {
+                                if (authManager.restoreSession() != null) {
+                                    chatController.loadConversations()
+                                }
+                            }
+                        },
+                        onLogout = {
+                            scope.launch {
+                                chatController.resetOnLogout()
+                                authManager.logout()
+                            }
+                        },
                     )
 
                     else -> ModuleReadyPlaceholder(
