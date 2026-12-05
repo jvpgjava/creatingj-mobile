@@ -43,8 +43,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -60,6 +58,7 @@ fun ChatScreen(
     onSelectConversation: (String) -> Unit,
     onSendMessage: (String) -> Unit,
     onCancelStream: () -> Unit,
+    onCopyCode: (String) -> Unit = {},
 ) {
     if (!authenticated) {
         Column(
@@ -188,7 +187,7 @@ fun ChatScreen(
                 }
             }
             items(state.messages, key = { it.id }) { msg ->
-                ChatMessageCard(msg)
+                ChatMessageCard(msg = msg, onCopyCode = onCopyCode)
             }
         }
 
@@ -232,14 +231,16 @@ fun ChatScreen(
 }
 
 @Composable
-private fun ChatMessageCard(msg: ChatUiMessage) {
+private fun ChatMessageCard(
+    msg: ChatUiMessage,
+    onCopyCode: (String) -> Unit,
+) {
     val isUser = msg.role.equals("USER", ignoreCase = true)
     val containerColor = if (isUser) {
         MaterialTheme.colorScheme.primaryContainer
     } else {
         MaterialTheme.colorScheme.surface
     }
-    val clipboard = LocalClipboardManager.current
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -304,7 +305,7 @@ private fun ChatMessageCard(msg: ChatUiMessage) {
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             )
                                             IconButton(
-                                                onClick = { clipboard.setText(AnnotatedString(block.code)) },
+                                                onClick = { onCopyCode(block.code) },
                                                 modifier = Modifier.size(28.dp),
                                             ) {
                                                 Icon(

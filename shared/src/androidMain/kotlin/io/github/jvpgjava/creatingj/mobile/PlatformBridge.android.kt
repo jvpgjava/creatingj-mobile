@@ -1,5 +1,7 @@
 package io.github.jvpgjava.creatingj.mobile
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
 import android.security.keystore.KeyGenParameterSpec
@@ -106,4 +108,9 @@ fun openAndroidCustomTab(context: Context, url: String) {
         .setShowTitle(true)
         .build()
     intent.launchUrl(context, Uri.parse(url))
+}
+
+fun copyAndroidClipboard(context: Context, text: String) {
+    val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+    manager.setPrimaryClip(ClipData.newPlainText("CreatingJ", text))
 }

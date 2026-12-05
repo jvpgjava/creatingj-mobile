@@ -7,6 +7,9 @@ struct CreatingJMobileApp: App {
         WindowGroup {
             ComposeRootView()
                 .ignoresSafeArea(.keyboard)
+                .onOpenURL { url in
+                    IosDeepLinkBridge.shared.handleIncomingUrl(url: url.absoluteString)
+                }
         }
     }
 }

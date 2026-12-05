@@ -1,7 +1,9 @@
 package io.github.jvpgjava.creatingj.mobile.feature.devices
 
 import io.github.jvpgjava.creatingj.mobile.data.CreatePairingChallengeRequest
+import io.github.jvpgjava.creatingj.mobile.data.CreatingJApiException
 import io.github.jvpgjava.creatingj.mobile.data.DeviceSummaryResponse
+import io.github.jvpgjava.creatingj.mobile.data.OfflineMetadataCache
 import io.github.jvpgjava.creatingj.mobile.data.PairingChallengeResponse
 import io.github.jvpgjava.creatingj.mobile.data.SecretRedactor
 import io.github.jvpgjava.creatingj.mobile.feature.auth.MobileAuthManager
@@ -15,12 +17,14 @@ data class DevicesUiState(
     val selectedDeviceId: String? = null,
     val activeChallenge: PairingChallengeResponse? = null,
     val loading: Boolean = false,
+    val offlineFallback: Boolean = false,
     val statusText: String? = null,
     val errorText: String? = null,
 )
 
 class DevicesController(
     private val authManager: MobileAuthManager,
+    private val offlineCache: OfflineMetadataCache? = null,
 ) {
     private val _state = MutableStateFlow(DevicesUiState())
     val state: StateFlow<DevicesUiState> = _state.asStateFlow()
@@ -31,6 +35,7 @@ class DevicesController(
             val res = authManager.withValidToken { token ->
                 authManager.currentApiClient().listDevices(token)
             }
+            offlineCache?.saveDevices(res.items)
             _state.update { st ->
                 val validSelected = st.selectedDeviceId?.takeIf { id ->
                     res.items.any { it.id == id && !it.status.equals("REVOKED", ignoreCase = true) }
@@ -39,16 +44,40 @@ class DevicesController(
                     devices = res.items,
                     selectedDeviceId = validSelected,
                     loading = false,
+                    offlineFallback = false,
                     statusText = "${res.items.size} dispositivo(s) vinculado(s).",
                     errorText = null,
                 )
             }
         } catch (ex: Exception) {
-            _state.update {
-                it.copy(
-                    loading = false,
-                    errorText = SecretRedactor.redact(ex.message ?: "Falha ao listar dispositivos."),
-                )
+            val cached = offlineCache?.load()?.devices.orEmpty()
+            if (cached.isNotEmpty() && ex !is CreatingJApiException) {
+                val restored = cached.map {
+                    DeviceSummaryResponse(
+                        id = it.id,
+                        name = it.name,
+                        platform = it.platform,
+                        status = it.status,
+                        online = false,
+                        createdAt = "",
+                    )
+                }
+                _state.update {
+                    it.copy(
+                        devices = restored,
+                        loading = false,
+                        offlineFallback = true,
+                        statusText = "Offline: exibindo metadados locais de ${restored.size} dispositivo(s).",
+                        errorText = null,
+                    )
+                }
+            } else {
+                _state.update {
+                    it.copy(
+                        loading = false,
+                        errorText = SecretRedactor.redact(ex.message ?: "Falha ao listar dispositivos."),
+                    )
+                }
             }
         }
     }

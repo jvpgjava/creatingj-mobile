@@ -5,6 +5,7 @@ import io.github.jvpgjava.creatingj.mobile.currentEpochMillis
 import io.github.jvpgjava.creatingj.mobile.data.CreateRemoteTaskRequest
 import io.github.jvpgjava.creatingj.mobile.data.CreateRemoteTaskResponse
 import io.github.jvpgjava.creatingj.mobile.data.CreatingJApiException
+import io.github.jvpgjava.creatingj.mobile.data.OfflineMetadataCache
 import io.github.jvpgjava.creatingj.mobile.data.RemoteTaskDetailResponse
 import io.github.jvpgjava.creatingj.mobile.data.RemoteTaskSummaryResponse
 import io.github.jvpgjava.creatingj.mobile.data.SecretRedactor
@@ -14,6 +15,7 @@ import io.github.jvpgjava.creatingj.mobile.data.ToolApprovalResponse
 import io.github.jvpgjava.creatingj.mobile.domain.MobileSecurityException
 import io.github.jvpgjava.creatingj.mobile.domain.RemoteTaskStatus
 import io.github.jvpgjava.creatingj.mobile.feature.auth.MobileAuthManager
+import io.github.jvpgjava.creatingj.mobile.feature.notifications.PendingApprovalNotifier
 import io.github.jvpgjava.creatingj.mobile.randomBase64Url
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -45,6 +47,7 @@ data class RemoteTasksUiState(
     val creating: Boolean = false,
     val streaming: Boolean = false,
     val lastCreatedOfflineWarning: Boolean = false,
+    val offlineFallback: Boolean = false,
     val statusText: String? = null,
     val errorText: String? = null,
 )
@@ -117,6 +120,8 @@ class RemoteTasksController(
     private val authManager: MobileAuthManager,
     private val storage: SecureStorage,
     private val nowProvider: () -> Long = { currentEpochMillis() },
+    private val offlineCache: OfflineMetadataCache? = null,
+    private val notifier: PendingApprovalNotifier? = null,
 ) {
     private val _state = MutableStateFlow(RemoteTasksUiState())
     val state: StateFlow<RemoteTasksUiState> = _state.asStateFlow()
@@ -130,6 +135,7 @@ class RemoteTasksController(
             val response = authManager.withValidToken { token ->
                 authManager.currentApiClient().listTasks(token, limit)
             }
+            offlineCache?.saveTasks(response.items)
             val persistedId = storage.get(KEY_LAST_TASK_ID)
             val candidateId = _state.value.selectedTaskId
                 ?: persistedId?.takeIf { id -> response.items.any { it.id == id } }
@@ -140,6 +146,7 @@ class RemoteTasksController(
                     tasks = response.items,
                     selectedTaskId = candidateId,
                     loading = false,
+                    offlineFallback = false,
                     statusText = "${response.items.size} tarefa(s) remota(s).",
                     errorText = null,
                 )
@@ -149,11 +156,36 @@ class RemoteTasksController(
                 selectTask(candidateId)
             }
         } catch (ex: Exception) {
-            _state.update {
-                it.copy(
-                    loading = false,
-                    errorText = SecretRedactor.redact(ex.message ?: "Falha ao listar tarefas remotas."),
-                )
+            val cached = offlineCache?.load()?.tasks.orEmpty()
+            if (cached.isNotEmpty() && ex !is CreatingJApiException) {
+                val restoredTasks = cached.map { meta ->
+                    RemoteTaskSummaryResponse(
+                        id = meta.id,
+                        projectId = meta.projectId,
+                        deviceId = meta.deviceId,
+                        title = meta.title,
+                        instruction = "",
+                        status = meta.status,
+                        createdAt = meta.updatedAt,
+                        updatedAt = meta.updatedAt,
+                    )
+                }
+                _state.update {
+                    it.copy(
+                        tasks = restoredTasks,
+                        loading = false,
+                        offlineFallback = true,
+                        statusText = "Offline: exibindo metadados locais de ${restoredTasks.size} tarefa(s).",
+                        errorText = null,
+                    )
+                }
+            } else {
+                _state.update {
+                    it.copy(
+                        loading = false,
+                        errorText = SecretRedactor.redact(ex.message ?: "Falha ao listar tarefas remotas."),
+                    )
+                }
             }
         }
     }
@@ -267,6 +299,7 @@ class RemoteTasksController(
                 val presentedApprovals = safeDetail.approvals.map { approval ->
                     ApprovalPolicyGuard.present(approval, safeDetail.task.deviceId, nowMs)
                 }
+                notifier?.notifyIfPending(safeDetail.task.title, presentedApprovals)
                 st.copy(
                     tasks = updatedList,
                     selectedTaskId = safeDetail.task.id,
@@ -275,6 +308,7 @@ class RemoteTasksController(
                     artifactDiffs = TaskTimelineReducer.extractArtifactDiffs(safeDetail.approvals),
                     approvals = presentedApprovals,
                     loading = false,
+                    offlineFallback = false,
                     errorText = null,
                 )
             }
@@ -476,6 +510,8 @@ class RemoteTasksController(
     fun resetOnLogout() {
         stopStreaming()
         locallyDecidedApprovals.clear()
+        notifier?.resetOnLogout()
+        offlineCache?.clear()
         storage.remove(KEY_LAST_TASK_ID)
         storage.remove(KEY_LAST_EVENT_KEY)
         _state.value = RemoteTasksUiState()

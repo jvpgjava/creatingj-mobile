@@ -9,6 +9,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import io.github.jvpgjava.creatingj.mobile.AndroidKeyStoreSecureStorage
+import io.github.jvpgjava.creatingj.mobile.copyAndroidClipboard
 import io.github.jvpgjava.creatingj.mobile.openAndroidCustomTab
 import io.github.jvpgjava.creatingj.mobile.ui.CreatingJApp
 
@@ -25,6 +26,7 @@ class MainActivity : ComponentActivity() {
             CreatingJApp(
                 secureStorage = secureStorage,
                 onOpenExternalUrl = { url -> openAndroidCustomTab(this, url) },
+                onCopyText = { text -> copyAndroidClipboard(this, text) },
                 pendingDeepLinkUri = deepLinkUri,
             )
         }

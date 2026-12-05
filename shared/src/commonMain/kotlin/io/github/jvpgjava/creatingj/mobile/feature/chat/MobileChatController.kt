@@ -1,6 +1,8 @@
 package io.github.jvpgjava.creatingj.mobile.feature.chat
 
 import io.github.jvpgjava.creatingj.mobile.data.ConversationSummaryResponse
+import io.github.jvpgjava.creatingj.mobile.data.CreatingJApiException
+import io.github.jvpgjava.creatingj.mobile.data.OfflineMetadataCache
 import io.github.jvpgjava.creatingj.mobile.data.SecretRedactor
 import io.github.jvpgjava.creatingj.mobile.feature.auth.MobileAuthManager
 import kotlinx.coroutines.CancellationException
@@ -28,12 +30,14 @@ data class MobileChatUiState(
     val streaming: Boolean = false,
     val activeGenerationId: String? = null,
     val loadingHistory: Boolean = false,
+    val offlineFallback: Boolean = false,
     val statusText: String? = null,
     val errorText: String? = null,
 )
 
 class MobileChatController(
     private val authManager: MobileAuthManager,
+    private val offlineCache: OfflineMetadataCache? = null,
 ) {
     private val _state = MutableStateFlow(MobileChatUiState())
     val state: StateFlow<MobileChatUiState> = _state.asStateFlow()
@@ -47,20 +51,43 @@ class MobileChatController(
             val res = authManager.withValidToken { token ->
                 authManager.currentApiClient().listConversations(token, page = page, size = 30)
             }
+            offlineCache?.saveConversations(res.items)
             _state.update {
                 it.copy(
                     conversations = res.items,
                     loadingHistory = false,
+                    offlineFallback = false,
                     statusText = "${res.items.size} conversa(s) sincronizada(s).",
                     errorText = null,
                 )
             }
         } catch (ex: Exception) {
-            _state.update {
-                it.copy(
-                    loadingHistory = false,
-                    errorText = SecretRedactor.redact(ex.message ?: "Falha ao carregar conversas."),
-                )
+            val cached = offlineCache?.load()?.conversations.orEmpty()
+            if (cached.isNotEmpty() && ex !is CreatingJApiException) {
+                val restored = cached.map {
+                    ConversationSummaryResponse(
+                        id = it.id,
+                        title = it.title,
+                        createdAt = it.updatedAt,
+                        updatedAt = it.updatedAt,
+                    )
+                }
+                _state.update {
+                    it.copy(
+                        conversations = restored,
+                        loadingHistory = false,
+                        offlineFallback = true,
+                        statusText = "Offline: exibindo títulos salvos (sem mensagens em cache).",
+                        errorText = null,
+                    )
+                }
+            } else {
+                _state.update {
+                    it.copy(
+                        loadingHistory = false,
+                        errorText = SecretRedactor.redact(ex.message ?: "Falha ao carregar conversas."),
+                    )
+                }
             }
         }
     }
