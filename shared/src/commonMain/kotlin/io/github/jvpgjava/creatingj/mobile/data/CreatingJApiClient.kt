@@ -7,6 +7,7 @@ import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.post
+import io.ktor.client.request.prepareGet
 import io.ktor.client.request.preparePost
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
@@ -231,6 +232,51 @@ class CreatingJApiClient(
             header(HttpHeaders.Authorization, "Bearer $accessToken")
         },
     )
+
+    suspend fun streamTaskEvents(
+        accessToken: String,
+        taskId: String,
+        lastEventId: String? = null,
+        onEvent: (TaskEventResponse) -> Unit,
+    ) {
+        val url = "$baseUrl/api/v1/tasks/${taskId.encodeURLPathPart()}/events/stream"
+        http.prepareGet(url) {
+            header(HttpHeaders.Authorization, "Bearer $accessToken")
+            header(HttpHeaders.Accept, "text/event-stream")
+            if (!lastEventId.isNullOrBlank()) {
+                header("Last-Event-ID", lastEventId)
+            }
+        }.execute { response ->
+            if (response.status.value !in 200..299) {
+                throw parseError(response.status.value, response.bodyAsText())
+            }
+            val channel = response.bodyAsChannel()
+            val dataLines = mutableListOf<String>()
+            while (!channel.isClosedForRead) {
+                currentCoroutineContext().ensureActive()
+                val rawLine = channel.readUTF8Line() ?: break
+                val line = rawLine.trimEnd('\r')
+                if (line.isEmpty()) {
+                    if (dataLines.isNotEmpty()) {
+                        val joined = dataLines.joinToString("\n")
+                        dataLines.clear()
+                        runCatching { json.decodeFromString<TaskEventResponse>(joined) }
+                            .onSuccess(onEvent)
+                    }
+                    continue
+                }
+                if (line.startsWith("data:")) {
+                    val v = line.removePrefix("data:")
+                    dataLines.add(if (v.startsWith(" ")) v.substring(1) else v)
+                }
+            }
+            if (dataLines.isNotEmpty()) {
+                val joined = dataLines.joinToString("\n")
+                runCatching { json.decodeFromString<TaskEventResponse>(joined) }
+                    .onSuccess(onEvent)
+            }
+        }
+    }
 
     suspend fun decideApproval(
         accessToken: String,

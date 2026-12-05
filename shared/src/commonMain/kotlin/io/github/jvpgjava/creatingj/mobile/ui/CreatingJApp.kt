@@ -4,13 +4,9 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Computer
@@ -19,9 +15,6 @@ import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.PersonOutline
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -43,7 +36,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import creatingj_mobile.shared.generated.resources.Res
 import creatingj_mobile.shared.generated.resources.creatingj_mascot
@@ -57,6 +49,8 @@ import io.github.jvpgjava.creatingj.mobile.feature.devices.DevicesController
 import io.github.jvpgjava.creatingj.mobile.feature.devices.DevicesScreen
 import io.github.jvpgjava.creatingj.mobile.feature.projects.ProjectsController
 import io.github.jvpgjava.creatingj.mobile.feature.projects.ProjectsScreen
+import io.github.jvpgjava.creatingj.mobile.feature.tasks.RemoteTasksController
+import io.github.jvpgjava.creatingj.mobile.feature.tasks.TasksScreen
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.painterResource
 
@@ -75,10 +69,12 @@ fun CreatingJApp(
     val chatController = remember(authManager) { MobileChatController(authManager) }
     val projectsController = remember(authManager) { ProjectsController(authManager) }
     val devicesController = remember(authManager) { DevicesController(authManager) }
+    val tasksController = remember(authManager, secureStorage) { RemoteTasksController(authManager, secureStorage) }
     val authState by authManager.state.collectAsState()
     val chatState by chatController.state.collectAsState()
     val projectsState by projectsController.state.collectAsState()
     val devicesState by devicesController.state.collectAsState()
+    val tasksState by tasksController.state.collectAsState()
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(authManager) {
@@ -88,6 +84,7 @@ fun CreatingJApp(
             chatController.loadConversations()
             projectsController.loadProjects()
             devicesController.loadDevices()
+            tasksController.loadTasks()
         }
     }
 
@@ -99,6 +96,7 @@ fun CreatingJApp(
                 chatController.loadConversations()
                 projectsController.loadProjects()
                 devicesController.loadDevices()
+                tasksController.loadTasks()
             } else {
                 activeTab = AppTab.ACCOUNT
             }
@@ -202,6 +200,44 @@ fun CreatingJApp(
                         onRevokeDevice = { id -> scope.launch { devicesController.revokeDevice(id) } },
                     )
 
+                    AppTab.TASKS -> {
+                        val selectedProject = projectsState.projects.firstOrNull {
+                            it.id == projectsState.selectedProjectId
+                        }
+                        val selectedDevice = devicesState.devices.firstOrNull {
+                            it.id == devicesState.selectedDeviceId
+                        }
+                        TasksScreen(
+                            authenticated = authState.authenticated,
+                            state = tasksState,
+                            selectedProject = selectedProject,
+                            selectedDevice = selectedDevice,
+                            onGoToAccount = { activeTab = AppTab.ACCOUNT },
+                            onGoToProjects = { activeTab = AppTab.PROJECTS },
+                            onGoToDevices = { activeTab = AppTab.DEVICES },
+                            onRefreshTasks = { scope.launch { tasksController.loadTasks() } },
+                            onCreateTask = { title, instruction ->
+                                scope.launch {
+                                    val res = tasksController.createTask(
+                                        projectId = selectedProject?.id,
+                                        deviceId = selectedDevice?.id,
+                                        title = title,
+                                        instruction = instruction,
+                                    )
+                                    res.getOrNull()?.let { created ->
+                                        if (created.deviceOnline) {
+                                            tasksController.startStreamingAsync(scope, created.task.id)
+                                        }
+                                    }
+                                }
+                            },
+                            onSelectTask = { id -> scope.launch { tasksController.selectTask(id) } },
+                            onStartStream = { id -> tasksController.startStreamingAsync(scope, id) },
+                            onStopStream = { tasksController.stopStreaming() },
+                            onCancelTask = { scope.launch { tasksController.cancelSelectedTask() } },
+                        )
+                    }
+
                     AppTab.ACCOUNT -> AccountScreen(
                         state = authState,
                         onSaveServerConfig = { api, web -> authManager.updateServerConfig(api, web) },
@@ -212,6 +248,7 @@ fun CreatingJApp(
                                     chatController.loadConversations()
                                     projectsController.loadProjects()
                                     devicesController.loadDevices()
+                                    tasksController.loadTasks()
                                 }
                             }
                         },
@@ -220,71 +257,11 @@ fun CreatingJApp(
                                 chatController.resetOnLogout()
                                 projectsController.resetOnLogout()
                                 devicesController.resetOnLogout()
+                                tasksController.resetOnLogout()
                                 authManager.logout()
                             }
                         },
                     )
-
-                    else -> ModuleReadyPlaceholder(
-                        tab = activeTab,
-                        authenticated = authState.authenticated,
-                        onGoToAccount = { activeTab = AppTab.ACCOUNT },
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ModuleReadyPlaceholder(
-    tab: AppTab,
-    authenticated: Boolean,
-    onGoToAccount: () -> Unit,
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        Image(
-            painter = painterResource(Res.drawable.creatingj_mascot),
-            contentDescription = "Mascote oficial CreatingJ",
-            modifier = Modifier.size(96.dp),
-        )
-        Spacer(modifier = Modifier.height(14.dp))
-        Text(
-            text = tab.label,
-            style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.Bold,
-            textAlign = TextAlign.Center,
-        )
-        Spacer(modifier = Modifier.height(6.dp))
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        ) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Text(
-                    text = if (authenticated) {
-                        "Sessão autenticada pronta para o módulo ${tab.label}."
-                    } else {
-                        "Entre com sua conta CreatingJ na aba Conta para acessar ${tab.label}."
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    textAlign = TextAlign.Center,
-                )
-                if (!authenticated) {
-                    Button(onClick = onGoToAccount) {
-                        Text("Ir para Conta (PKCE)")
-                    }
                 }
             }
         }
