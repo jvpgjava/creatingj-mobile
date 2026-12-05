@@ -4,12 +4,12 @@ import android.content.Context
 import android.net.Uri
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
-import android.util.Base64
 import androidx.browser.customtabs.CustomTabsIntent
 import java.nio.charset.StandardCharsets
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.Base64
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -22,13 +22,13 @@ actual fun currentEpochMillis(): Long = System.currentTimeMillis()
 actual fun sha256Base64Url(input: String): String {
     val digest = MessageDigest.getInstance("SHA-256")
         .digest(input.toByteArray(StandardCharsets.US_ASCII))
-    return Base64.encodeToString(digest, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+    return Base64.getUrlEncoder().withoutPadding().encodeToString(digest)
 }
 
 actual fun randomBase64Url(byteCount: Int): String {
     val bytes = ByteArray(byteCount)
     SecureRandom().nextBytes(bytes)
-    return Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+    return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
 }
 
 class AndroidKeyStoreSecureStorage(context: Context) : SecureStorage {
@@ -78,11 +78,11 @@ class AndroidKeyStoreSecureStorage(context: Context) : SecureStorage {
         val combined = ByteArray(iv.size + cipherBytes.size)
         System.arraycopy(iv, 0, combined, 0, iv.size)
         System.arraycopy(cipherBytes, 0, combined, iv.size, cipherBytes.size)
-        return Base64.encodeToString(combined, Base64.NO_WRAP)
+        return Base64.getEncoder().encodeToString(combined)
     }
 
     private fun decrypt(encoded: String): String {
-        val combined = Base64.decode(encoded, Base64.NO_WRAP)
+        val combined = Base64.getDecoder().decode(encoded)
         val iv = combined.copyOfRange(0, GCM_IV_LENGTH)
         val cipherBytes = combined.copyOfRange(GCM_IV_LENGTH, combined.size)
         val cipher = Cipher.getInstance(TRANSFORMATION)

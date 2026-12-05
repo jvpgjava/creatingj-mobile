@@ -19,6 +19,7 @@ import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.PersonOutline
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -32,9 +33,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -45,8 +49,9 @@ import creatingj_mobile.shared.generated.resources.Res
 import creatingj_mobile.shared.generated.resources.creatingj_mascot
 import io.github.jvpgjava.creatingj.mobile.SecureStorage
 import io.github.jvpgjava.creatingj.mobile.domain.AppTab
-import io.github.jvpgjava.creatingj.mobile.domain.UiScreenState
-import io.github.jvpgjava.creatingj.mobile.platformName
+import io.github.jvpgjava.creatingj.mobile.feature.auth.AccountScreen
+import io.github.jvpgjava.creatingj.mobile.feature.auth.MobileAuthManager
+import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.painterResource
 
 const val CREATINGJ_TAGLINE = "Não existe limite para sua imaginação."
@@ -59,8 +64,28 @@ fun CreatingJApp(
     pendingDeepLinkUri: String? = null,
 ) {
     var darkTheme by remember { mutableStateOf(true) }
-    var activeTab by remember { mutableStateOf(AppTab.CHAT) }
-    var screenState by remember { mutableStateOf(UiScreenState.READY) }
+    var activeTab by remember { mutableStateOf(AppTab.ACCOUNT) }
+    val authManager = remember(secureStorage) { MobileAuthManager(secureStorage) }
+    val authState by authManager.state.collectAsState()
+    val scope = rememberCoroutineScope()
+
+    LaunchedEffect(authManager) {
+        val restored = authManager.restoreSession()
+        if (restored != null) {
+            activeTab = AppTab.CHAT
+        }
+    }
+
+    LaunchedEffect(pendingDeepLinkUri) {
+        if (!pendingDeepLinkUri.isNullOrBlank()) {
+            val result = authManager.handleDeepLinkCallback(pendingDeepLinkUri)
+            if (result.isSuccess) {
+                activeTab = AppTab.CHAT
+            } else {
+                activeTab = AppTab.ACCOUNT
+            }
+        }
+    }
 
     CreatingJTheme(darkTheme = darkTheme) {
         Scaffold(
@@ -83,7 +108,7 @@ fun CreatingJApp(
                                     fontWeight = FontWeight.SemiBold,
                                 )
                                 Text(
-                                    text = CREATINGJ_TAGLINE,
+                                    text = authState.user?.displayName ?: CREATINGJ_TAGLINE,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -126,28 +151,31 @@ fun CreatingJApp(
                     .padding(innerPadding),
                 color = MaterialTheme.colorScheme.background,
             ) {
-                FoundationPlaceholderScreen(
-                    tab = activeTab,
-                    state = screenState,
-                    hasDeepLink = !pendingDeepLinkUri.isNullOrBlank(),
-                    hasVault = secureStorage.get("session_probe") != null,
-                    onRefreshState = {
-                        screenState = UiScreenState.READY
-                        onOpenExternalUrl
-                    },
-                )
+                when (activeTab) {
+                    AppTab.ACCOUNT -> AccountScreen(
+                        state = authState,
+                        onSaveServerConfig = { api, web -> authManager.updateServerConfig(api, web) },
+                        onStartPkceLogin = { authManager.beginPkceLogin(onOpenExternalUrl) },
+                        onRestoreSession = { scope.launch { authManager.restoreSession() } },
+                        onLogout = { scope.launch { authManager.logout() } },
+                    )
+
+                    else -> ModuleReadyPlaceholder(
+                        tab = activeTab,
+                        authenticated = authState.authenticated,
+                        onGoToAccount = { activeTab = AppTab.ACCOUNT },
+                    )
+                }
             }
         }
     }
 }
 
 @Composable
-private fun FoundationPlaceholderScreen(
+private fun ModuleReadyPlaceholder(
     tab: AppTab,
-    state: UiScreenState,
-    hasDeepLink: Boolean,
-    hasVault: Boolean,
-    onRefreshState: () -> Unit,
+    authenticated: Boolean,
+    onGoToAccount: () -> Unit,
 ) {
     Column(
         modifier = Modifier
@@ -159,23 +187,16 @@ private fun FoundationPlaceholderScreen(
         Image(
             painter = painterResource(Res.drawable.creatingj_mascot),
             contentDescription = "Mascote oficial CreatingJ",
-            modifier = Modifier.size(116.dp),
+            modifier = Modifier.size(96.dp),
         )
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(14.dp))
         Text(
-            text = "CreatingJ Mobile — ${tab.label}",
+            text = tab.label,
             style = MaterialTheme.typography.headlineSmall,
             fontWeight = FontWeight.Bold,
             textAlign = TextAlign.Center,
         )
         Spacer(modifier = Modifier.height(6.dp))
-        Text(
-            text = CREATINGJ_TAGLINE,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-        )
-        Spacer(modifier = Modifier.height(20.dp))
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(14.dp),
@@ -183,28 +204,24 @@ private fun FoundationPlaceholderScreen(
         ) {
             Column(
                 modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text(
-                    text = "Fundação KMP (F0) — ${platformName()}",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.SemiBold,
+                    text = if (authenticated) {
+                        "Sessão autenticada pronta para o módulo ${tab.label}."
+                    } else {
+                        "Entre com sua conta CreatingJ na aba Conta para acessar ${tab.label}."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    textAlign = TextAlign.Center,
                 )
-                Text(
-                    text = "Estado: ${state.name} · Cofre seguro pronto (${if (hasVault) "ativo" else "vazio"}) · DeepLink: ${if (hasDeepLink) "recebido" else "aguardando"}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                    text = "Próximas fases: F1 (PKCE + KeyStore/Keychain), F2 (Chat SSE), F3 (Dispositivos/Pairing), F4 (Tarefas Remotas) e F5 (Aprovações Seguras).",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
+                if (!authenticated) {
+                    Button(onClick = onGoToAccount) {
+                        Text("Ir para Conta (PKCE)")
+                    }
+                }
             }
-        }
-        if (state == UiScreenState.OFFLINE) {
-            onRefreshState()
         }
     }
 }
