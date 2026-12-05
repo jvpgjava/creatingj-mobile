@@ -1,0 +1,2 @@
+-keep class io.github.jvpgjava.creatingj.mobile.data.** { *; }
+-keepattributes *Annotation*, Signature, InnerClasses
